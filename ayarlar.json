@@ -1,4 +1,5 @@
 {
+  "renk_modu": "sabit",
   "zemin_rengi": [0, 10, 28],
   "dalga_rengi": [90, 210, 255],
   "tepe_rengi": [235, 250, 255],

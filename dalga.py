@@ -12,6 +12,7 @@ Basilan tuslar kaydedilmez, yalniz dalganin merkezi olarak kullanilir.
   python dalga.py             efekti calistirir
   python dalga.py --durdur    calisan efekti durdurur
 """
+import colorsys
 import ctypes as C
 import json
 import math
@@ -28,6 +29,7 @@ FRAME_GAP = 0.046      # klavyenin kabul ettigi en kisa kare araligi
 KEEPALIVE = 0.3        # bundan uzun susarsak klavye kendi efektine doner
 
 DEFAULTS = {
+    "renk_modu": "sabit",          # "sabit" veya "gokkusagi" (her basista yeni renk)
     "zemin_rengi": [0, 10, 28],
     "dalga_rengi": [90, 210, 255],
     "tepe_rengi": [235, 250, 255],
@@ -37,6 +39,21 @@ DEFAULTS = {
     "halka_sayisi": 3,
     "omur_saniye": 1.5,
 }
+
+# hazir temalar: ad -> (zemin, dalga, tepe)
+TEMALAR = {
+    "Buz mavisi": ([0, 10, 28], [90, 210, 255], [235, 250, 255]),
+    "Okyanus": ([0, 14, 20], [0, 150, 170], [150, 255, 230]),
+    "Orman": ([0, 16, 4], [30, 200, 60], [220, 255, 150]),
+    "Lav": ([24, 2, 0], [255, 60, 0], [255, 210, 90]),
+    "Altın": ([20, 10, 0], [255, 150, 10], [255, 240, 180]),
+    "Mor neon": ([12, 0, 26], [160, 40, 255], [255, 170, 255]),
+    "Pembe": ([22, 0, 12], [255, 50, 140], [255, 215, 235]),
+    "Beyaz": ([6, 6, 6], [170, 170, 170], [255, 255, 255]),
+}
+# sayisal ayarlarin gecerli araligi
+SINIRLAR = {"hiz": (1, 40), "halka_kalinligi": (.2, 4), "halka_araligi": (.5, 10),
+            "halka_sayisi": (1, 6), "omur_saniye": (.2, 6)}
 
 # ---------------------------------------------------------------- yerlesim
 # led numarasi: (x, y) tus birimi cinsinden merkez
@@ -66,23 +83,42 @@ _row(5, [(0x1D, 5, .625), (0xE05B, 11, 1.875), (0x38, 17, 3.125),
          (0x39, 35, 6.875), (0xE038, 53, 10.5), (0xE01D, 59, 11.75),
          (0xE04B, 77, 13.5), (0xE050, 83, 14.5), (0xE04D, 89, 15.5)])
 
+# 1 birimden genis tuslar
+GENIS = {79: 2, 2: 1.5, 80: 1.5, 3: 1.75, 81: 2.25, 4: 2.25, 70: 1.7,
+         5: 1.25, 11: 1.25, 17: 1.25, 35: 6.25, 53: 1, 59: 1}
+
 # ---------------------------------------------------------------- efekt
 
 
+def new_ripple(led, t, hue):
+    return (*POS[led], t, hue % 1.0)
+
+
+def mix(a, b, f):
+    return [p + (q - p) * f for p, q in zip(a, b)]
+
+
+def ripple_color(hue, cfg):
+    """Bir dalganin (dalga, tepe) renkleri."""
+    if cfg["renk_modu"] == "gokkusagi":
+        c = [v * 255 for v in colorsys.hsv_to_rgb(hue, 1, 1)]
+        return c, mix(c, (255, 255, 255), .6)
+    return cfg["dalga_rengi"], cfg["tepe_rengi"]
+
+
 def render(ripples, now, cfg):
-    """ripples: [(x, y, baslangic)] -> {led: (r, g, b)}"""
-    base, wave, crest = cfg["zemin_rengi"], cfg["dalga_rengi"], cfg["tepe_rengi"]
-    speed, width = cfg["hiz"], cfg["halka_kalinligi"]
+    """ripples: [(x, y, baslangic, renk_tonu)] -> {led: (r, g, b)}"""
+    base, speed, width = cfg["zemin_rengi"], cfg["hiz"], cfg["halka_kalinligi"]
     gap, rings, life = cfg["halka_araligi"], int(cfg["halka_sayisi"]), cfg["omur_saniye"]
+    live = [(x, y, now - t0, ripple_color(hue, cfg)) for x, y, t0, hue in ripples
+            if 0 <= now - t0 < life]
     out = {}
     for led, (x, y) in POS.items():
-        h = 0.0
-        for rx, ry, t0 in ripples:
-            age = now - t0
-            if not 0 <= age < life:
-                continue
+        total, wave, crest = 0.0, [0.0] * 3, [0.0] * 3
+        for rx, ry, age, (c1, c2) in live:
             fade = (1 - age / life) ** 1.3
             dist = math.hypot(x - rx, y - ry)
+            h = 0.0
             for k in range(rings):
                 front = speed * age - k * gap
                 if front < 0:
@@ -90,12 +126,17 @@ def render(ripples, now, cfg):
                 d = (dist - front) / width
                 if abs(d) < 3:
                     h += fade * (0.55 ** k) * math.exp(-d * d)
-        h = min(h, 1.0)
-        if h < .6:
-            a, b, f = base, wave, h / .6
-        else:
-            a, b, f = wave, crest, (h - .6) / .4
-        out[led] = tuple(max(0, min(255, round(p + (q - p) * f))) for p, q in zip(a, b))
+            if h:
+                total += h
+                for i in range(3):          # ust uste binen dalgalarin renkleri karisir
+                    wave[i] += h * c1[i]
+                    crest[i] += h * c2[i]
+        if total:
+            wave = [v / total for v in wave]
+            crest = [v / total for v in crest]
+        h = min(total, 1.0)
+        rgb = mix(base, wave, h / .6) if h < .6 else mix(wave, crest, (h - .6) / .4)
+        out[led] = tuple(max(0, min(255, round(v))) for v in rgb)
     return out
 
 
@@ -286,14 +327,51 @@ def listen(on_press):
 
 
 # ---------------------------------------------------------------- calistirma
-def load_cfg():
+CFG_PATH = os.path.join(HERE, "ayarlar.json")
+
+
+def clean_cfg(raw):
+    """Eksik veya gecersiz degerleri varsayilanla degistirir, sayilari sinirlar."""
     cfg = dict(DEFAULTS)
-    try:
-        with open(os.path.join(HERE, "ayarlar.json"), encoding="utf-8") as f:
-            cfg.update(json.load(f))
-    except FileNotFoundError:
-        pass
+    if not isinstance(raw, dict):
+        return cfg
+    if raw.get("renk_modu") in ("sabit", "gokkusagi"):
+        cfg["renk_modu"] = raw["renk_modu"]
+    for key in ("zemin_rengi", "dalga_rengi", "tepe_rengi"):
+        v = raw.get(key)
+        if isinstance(v, list) and len(v) == 3 and all(type(n) in (int, float) for n in v):
+            cfg[key] = [int(max(0, min(255, n))) for n in v]
+    for key, (lo, hi) in SINIRLAR.items():
+        v = raw.get(key)
+        if type(v) in (int, float):
+            cfg[key] = type(DEFAULTS[key])(max(lo, min(hi, v)))
     return cfg
+
+
+def load_cfg(fallback=None):
+    """Dosya yoksa varsayilan, okunamiyorsa (yarim yazilmis, bozuk) fallback doner."""
+    try:
+        with open(CFG_PATH, encoding="utf-8-sig") as f:
+            return clean_cfg(json.load(f))
+    except FileNotFoundError:
+        return dict(DEFAULTS)
+    except (OSError, ValueError):
+        return fallback or dict(DEFAULTS)
+
+
+def save_cfg(cfg):
+    lines = [f"  {json.dumps(k)}: {json.dumps(cfg[k])}" for k in DEFAULTS]
+    tmp = CFG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write("{\n" + ",\n".join(lines) + "\n}\n")
+    os.replace(tmp, CFG_PATH)
+
+
+def cfg_stamp():
+    try:
+        return os.stat(CFG_PATH).st_mtime_ns
+    except OSError:
+        return None
 
 
 class Engine:
@@ -301,10 +379,12 @@ class Engine:
         self.cfg, self.ripples = cfg, []
         self.lock, self.wake, self.stop = threading.Lock(), threading.Event(), threading.Event()
         self.sent = self.failed = 0
+        self.hue, self.stamp = .55, cfg_stamp()
 
     def press(self, led):
         with self.lock:
-            self.ripples = self.ripples[-11:] + [(*POS[led], time.perf_counter())]
+            self.hue += .618              # altin oran: ardisik tuslar belirgin farkli renk alir
+            self.ripples = self.ripples[-11:] + [new_ripple(led, time.perf_counter(), self.hue)]
         self.wake.set()
 
     def run(self):
@@ -315,6 +395,9 @@ class Engine:
                 if kb is None:            # kablo cikmis: sessizce bekle
                     self.stop.wait(2)
                     continue
+            stamp = cfg_stamp()
+            if stamp != self.stamp:       # ayarlar degisti: yeniden baslatmadan uygula
+                self.stamp, self.cfg = stamp, load_cfg(self.cfg)
             t = time.perf_counter()
             with self.lock:
                 self.ripples = [r for r in self.ripples if t - r[2] < self.cfg["omur_saniye"]]
@@ -338,6 +421,13 @@ k32.CreateEventW.restype = k32.OpenEventW.restype = C.c_void_p
 k32.SetEvent.argtypes = [C.c_void_p]
 k32.WaitForSingleObject.argtypes = [C.c_void_p, W.DWORD]
 EVENT = "Local\\AulaF75DalgaDurdur"
+
+
+def is_running():
+    h = k32.OpenEventW(2, False, EVENT)
+    if h:
+        k32.CloseHandle(h)
+    return bool(h)
 
 
 def main():
