@@ -1,0 +1,10 @@
+{
+  "zemin_rengi": [0, 10, 28],
+  "dalga_rengi": [90, 210, 255],
+  "tepe_rengi": [235, 250, 255],
+  "hiz": 10.0,
+  "halka_kalinligi": 0.75,
+  "halka_araligi": 2.6,
+  "halka_sayisi": 3,
+  "omur_saniye": 1.5
+}
